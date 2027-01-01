@@ -49,7 +49,7 @@ function syncLabel() {
   if (!settings.get()) return ['On this device only', 'warn'];
   if (syncState.busy) return [syncState.text || 'Saving to GitHub…', ''];
   if (!navigator.onLine) return [waiting() ? 'Offline, will save later' : 'Offline', ''];
-  if (syncState.error) return ['Not saved to GitHub', 'bad'];
+  if (syncState.error) return [syncState.retry ? 'Not up to date, retrying' : 'Not saved to GitHub', 'bad'];
   if (waiting()) return ['Changes waiting…', ''];
   return [syncState.last ? `Saved to GitHub ${new Date(syncState.last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'Connected to GitHub', 'ok'];
 }
@@ -62,7 +62,7 @@ async function runSync() {
   if (!navigator.onLine) return paintSync();
   Object.assign(syncState, { busy: true, error: '', text: '' }); paintSync();
   const at = edits;
-  const go = () => sync(new GitHub(cfg), store, p => { syncState.text = p.total > 1 ? `Saving photo ${p.done + 1} of ${p.total}` : ''; paintSync(); });
+  const go = () => sync(new GitHub(cfg), store, p => { syncState.text = p.getting ? 'Getting changes…' : p.total > 1 ? `Saving photo ${p.done + 1} of ${p.total}` : ''; paintSync(); });
   try {
     await (navigator.locks ? navigator.locks.request('stock-check-sync', go) : go());
     syncState.last = Date.now(); localStorage.setItem('lastSync', syncState.last);
@@ -70,7 +70,8 @@ async function runSync() {
   } catch (e) {
     console.error(e);
     syncState.error = e.message;
-    if (e.status === 0 || e.status === 403) syncTimer = setTimeout(runSync, 120000);
+    syncState.retry = e.status === 0 || e.status === 403 || e.status >= 500;
+    if (syncState.retry) syncTimer = setTimeout(runSync, e.status ? 120000 : 20000);
   }
   syncState.busy = false; paintSync();
   if (at !== edits) scheduleSync();
@@ -434,7 +435,7 @@ document.addEventListener('click', async e => {
 async function openSettings() {
   const cfg = settings.get();
   if (cfg) {
-    const r = await ask(`<h2>Saved to GitHub</h2><p>Repository <b>${esc(cfg.repo)}</b></p>
+    const r = await ask(`<h2>${syncState.error ? 'Not up to date with GitHub' : 'Connected to GitHub'}</h2><p>Repository <b>${esc(cfg.repo)}</b></p>
       ${syncState.error ? `<p class="bad">${esc(syncState.error)}</p>` : `<p class="muted">${esc(syncLabel()[0])}</p>`}
       <p>Changes save on this device straight away, and go to GitHub a few seconds later when you are online.</p>
       <div class="row"><button class="primary" value="sync">Sync now</button><button value="off">Disconnect</button><button value="">Close</button></div>`);

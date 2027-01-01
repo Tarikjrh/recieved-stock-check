@@ -30,16 +30,18 @@ async function base64(blob) {
 export class GitHub {
   constructor({ repo, token, branch }, fetcher = (...a) => fetch(...a)) { Object.assign(this, { repo, token, branch, fetcher }); }
 
+  /** `raw` asks for a file itself instead of GitHub's description of it: 'json' or 'blob'. */
   async call(method, path, body, raw) {
     let r;
+    // The body is read in here too: on a weak connection the answer starts, then breaks off halfway.
     try {
       r = await this.fetcher(`${API}/repos/${this.repo}${path}`, {
         method, cache: 'no-store', // GitHub lets browsers reuse answers for 60 s, which would hide new commits
         headers: { Authorization: `Bearer ${this.token}`, Accept: raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
         body: body && JSON.stringify(body),
       });
-    } catch { throw new SyncError('Could not reach GitHub', 0); }
-    if (r.ok) return raw ? r : r.json();
+      if (r.ok) return await (raw === 'blob' ? r.blob() : r.json());
+    } catch (e) { console.warn(e); throw new SyncError('The connection to GitHub dropped or is too slow. The app keeps trying by itself. If this stays, try another network.', 0); }
     const msg = (await r.json().catch(() => ({}))).message || r.statusText;
     if (r.status === 401) throw new SyncError('GitHub did not accept the token. It may have expired; make a new one.', 401);
     if (r.status === 403 && /rate limit/i.test(msg)) throw new SyncError('GitHub asked to slow down. Sync will try again later.', 403);
@@ -70,8 +72,8 @@ export class GitHub {
   }
 
   async photo(path) {
-    const r = await this.call('GET', `/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(this.branch)}`, null, true);
-    return new Blob([await r.arrayBuffer()], { type: 'image/jpeg' });
+    const b = await this.call('GET', `/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(this.branch)}`, null, 'blob');
+    return new Blob([b], { type: 'image/jpeg' });
   }
 }
 
@@ -88,9 +90,11 @@ export async function sync(gh, store, progress = () => {}) {
     // Bring in anything that changed on GitHub since the last time.
     for (const kind of ['list', 'checks']) for (const [path, sha] of remote) {
       if (!new RegExp(`^lists/[^/]+/${kind}\\.json$`).test(path) || known[path] === sha) continue;
-      const data = await (await gh.call('GET', `/git/blobs/${sha}`, null, true)).json();
+      progress({ getting: true });
+      const data = await gh.call('GET', `/git/blobs/${sha}`, null, 'json');
       await (kind === 'list' ? store.takeList(data) : store.takeChecks(data));
       known[path] = sha;
+      await store.setMeta('known', known); // so a dropped connection does not start over
     }
     await store.setMeta('known', known);
 

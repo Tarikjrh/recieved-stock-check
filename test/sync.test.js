@@ -35,7 +35,7 @@ test('losing the connection midway loses nothing and does not re-send finished p
   const gh = fakeGitHub(), a = await device(gh); await a.saveList(list());
   for (let i = 0; i < 25; i++) await a.addPhoto('L1', 'A-1', 'p' + i, jpg('photo' + i));
   let sent = 0; gh.fail = k => k === 'POST /git/blobs' && ++sent > 7 ? 'net' : null;
-  await assert.rejects(a.go(), /Could not reach/); gh.fail = null; gh.log.length = 0; await a.go();
+  await assert.rejects(a.go(), /connection to GitHub dropped/); gh.fail = null; gh.log.length = 0; await a.go();
   assert.equal(gh.log.filter(k => k === 'POST /git/blobs').length, 18);
   assert.equal([...gh.files().keys()].filter(k => k.endsWith('.jpg')).length, 25); assert.equal((await a.pendingPhotos()).length, 0);
 });
@@ -52,4 +52,11 @@ test('deleted photos and lists stay deleted everywhere', async () => {
 test('bad token and public repository are refused', async () => {
   const t = (gh, token) => new GitHub({ repo: 'me/data', token }, gh.fetch).check();
   await assert.rejects(t(fakeGitHub(), 'nope'), /token/); await assert.rejects(t(fakeGitHub({ isPrivate: false }), 'good'), /public/); assert.equal(await t(fakeGitHub(), 'good'), 'main');
+});
+test('a download that breaks off halfway is a connection error, and the next try carries on', async () => {
+  const gh = fakeGitHub(), a = await device(gh), b = await device(gh); await a.saveList(list()); await a.setFields('L1', 'A-1', { h: '7' }); await a.go();
+  const broken = () => { let n = 0; return new Response(new ReadableStream({ pull(c) { n++ ? c.error(new TypeError('network error')) : c.enqueue(new TextEncoder().encode('{"id":')); } })); };
+  let blobs = 0; gh.fail = k => k.startsWith('GET /git/blobs') && ++blobs === 2 ? broken() : null;
+  await assert.rejects(b.go(), e => e.status === 0 && /dropped/.test(e.message));
+  assert.ok(b.lists.has('L1')); blobs = 5; await b.go(); assert.equal(blobs, 6, 'the list is not downloaded again'); assert.equal(val(b.rec('L1', 'A-1'), 'h'), '7');
 });
