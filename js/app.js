@@ -1,7 +1,8 @@
 import { Store } from './store.js';
 import { GitHub, sync } from './sync.js';
 import { importPdf, shrinkPhoto } from './importer.js';
-import { uid, val, photosOf, status, totalPcs, totalBoxes, toCsv, photoPath } from './model.js';
+import { Zip } from './zip.js';
+import { uid, val, photoFiles, photosOf, status, totalPcs, totalBoxes, toCsv, photoPath } from './model.js';
 
 const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -232,7 +233,7 @@ async function paintPhotos(list, it) {
   }
 }
 /** The photo from this device, or fetched once from GitHub if another device took it. */
-async function photoUrl(listId, itemId, id) {
+async function photoBlob(listId, itemId, id) {
   let blob = (await store.photo(id))?.blob;
   if (!blob) {
     const cfg = settings.get();
@@ -240,6 +241,11 @@ async function photoUrl(listId, itemId, id) {
     blob = await new GitHub(cfg).photo(photoPath(listId, itemId, id));
     await store.patchPhoto(id, { listId, itemId, blob, uploaded: 1 });
   }
+  return blob;
+}
+async function photoUrl(listId, itemId, id) {
+  const blob = await photoBlob(listId, itemId, id);
+  if (!blob) return null;
   const u = URL.createObjectURL(blob);
   urls.push(u);
   return u;
@@ -264,8 +270,9 @@ const actions = {
   async 'list-menu'() {
     const { list } = current();
     const r = await ask(`<h2 dir="auto">${esc(list.name)}</h2><p class="muted">${plural(list.items.length, 'item')}${list.sums ? `, ${list.sums.ctns} boxes, ${money(list, list.sums.amount)}` : ''}</p>
-      <div class="menu"><button value="csv">Download as spreadsheet (CSV)</button><button value="add">Add an item</button><button value="rename">Rename list</button><button value="delete" class="bad">Delete list</button></div><div class="row"><button value="">Close</button></div>`);
+      <div class="menu"><button value="csv">Download as spreadsheet (CSV)</button><button value="zip">Download photos (ZIP)</button><button value="add">Add an item</button><button value="rename">Rename list</button><button value="delete" class="bad">Delete list</button></div><div class="row"><button value="">Close</button></div>`);
     if (r === 'csv') download(new Blob(['\ufeff' + toCsv(list, store.checks.get(list.id))], { type: 'text/csv' }), list.name.replace(/[\\/:*?"<>|]/g, '-') + '.csv');
+    if (r === 'zip') exportPhotos(list);
     if (r === 'add') editItem(list);
     if (r === 'rename' && await ask(`<h2>Rename list</h2><label>Name<input id="n" required dir="auto" autocomplete="off" value="${esc(list.name)}"></label><div class="row"><button class="primary" value="ok">Save</button><button value="" formnovalidate>Cancel</button></div>`) === 'ok') {
       list.name = $('#n', dlg).value.trim() || list.name; await store.saveList(list); render(true);
@@ -310,7 +317,35 @@ async function editItem(list, it) {
 
 function download(blob, name) {
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name });
-  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+async function exportPhotos(list) {
+  const files = photoFiles(list, store.checks.get(list.id)), zip = new Zip(), missing = [];
+  if (!files.length) return toast('This list has no photos yet.');
+  let stopped = false;
+  const closed = ask(`<h2>Preparing photos</h2><p id="prog">Starting…</p><div class="row"><button value="">Cancel</button></div>`).then(() => { stopped = true; });
+  let blob;
+  try {
+    for (const [i, f] of files.entries()) {
+      if (stopped) return;
+      $('#prog', dlg).textContent = `Photo ${i + 1} of ${files.length}`;
+      const b = await photoBlob(list.id, f.itemId, f.id).catch(e => { console.warn(e); return null; });
+      if (b) await zip.add(f.name, b, f.at); else missing.push(f.name);
+    }
+    if (stopped) return;
+    if (zip.count) blob = zip.finish();
+  } catch (e) { console.error(e); if (!stopped) { dlg.close(''); await closed; toast(e.message); } return; }
+  dlg.close(''); await closed;
+  const mb = blob ? blob.size / 1048576 : 0, name = list.name.replace(/[\\/:*?"<>|]/g, '-') + ' photos.zip';
+  const gap = missing.length ? `<p class="bad">${plural(missing.length, 'photo')} could not be included: ${esc(missing.slice(0, 8).join(', '))}${missing.length > 8 ? '…' : ''}</p><p>They were taken on another device. ${navigator.onLine ? 'They may not be uploaded yet.' : 'Connect to the internet and try again.'}</p>` : '';
+  if (!blob) return void ask(`<h2>No photos to download</h2>${gap}<div class="row"><button value="">Close</button></div>`);
+  // Saving waits for a tap: browsers block downloads that start long after the last one.
+  if (await ask(`<h2>${plural(zip.count, 'photo')} ready</h2><p class="muted">${mb < 0.1 ? 'Under 0.1' : mb.toFixed(1)} MB</p>${gap}<div class="row"><button class="primary" value="ok">Save ZIP</button><button value="">Cancel</button></div>`) !== 'ok') return;
+  const file = new File([blob], name, { type: 'application/zip' });
+  // An iPhone home screen app has no downloads, so it uses the share sheet (Save to Files).
+  if (navigator.standalone && navigator.canShare?.({ files: [file] })) navigator.share({ files: [file] }).catch(e => { if (e.name !== 'AbortError') { console.error(e); toast('The ZIP could not be saved here. Try it on a computer.'); } });
+  else download(blob, name);
 }
 
 $('#pick-pdf').addEventListener('change', async e => {

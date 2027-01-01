@@ -128,7 +128,7 @@ dialog dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; } dia
 #toast.on { visibility: visible; opacity: 1; }
 
 @media (max-width: 420px) { .items .pcs { display: none; } .pos { font-size: 13px; } }
-@media (min-width: 900px) {
+@media (min-width: 1080px) {
   .listpage { max-width: 1240px; }
   .heads, .items a { display: grid; grid-template-columns: 76px 150px minmax(160px, 1fr) 200px 84px 150px 104px; column-gap: 16px; align-items: center; grid-template-areas: none; }
   .heads { padding: 12px 0 8px; font-size: 13px; color: var(--soft); border-bottom: 1px solid var(--line); }

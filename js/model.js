@@ -44,6 +44,20 @@ export function status(rec) {
 
 export const photoPath = (listId, itemId, photoId) => `lists/${listId}/photos/${itemId}_${photoId}.jpg`;
 
+/** Every photo in a list with its file name: item number, then 1, 2, 3 in the order they were taken. */
+export function photoFiles(list, checks) {
+  const used = {}, out = [];
+  for (const it of list.items) {
+    const code = it.code.replace(/[\\/:*?"<>|\x00-\x1f]/g, '-').replace(/^\.+/, ''), r = checks?.items[it.id];
+    for (const id of photosOf(r)) {
+      const k = code.toLowerCase(); // the same item number can appear twice on one invoice
+      used[k] = (used[k] || 0) + 1;
+      out.push({ itemId: it.id, id, at: r.photos[id].at, name: `${code}_${used[k]}.jpg` });
+    }
+  }
+  return out;
+}
+
 export function toCsv(list, checks) {
   const q = v => /[",\n]/.test(v = String(v ?? '')) ? '"' + v.replace(/"/g, '""') + '"' : v;
   const rows = [['Item No', 'Description', 'Barcode', 'Boxes', 'Pcs per box', 'Total pcs', 'Price', 'Shares box with', 'Received', 'Boxes received', 'Pcs received', 'Damaged', 'H cm', 'W cm', 'D cm', 'Photos', 'Note']];
